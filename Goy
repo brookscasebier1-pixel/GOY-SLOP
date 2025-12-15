@@ -1,0 +1,214 @@
+-- Dev Console: Ball, Mass, Halo, Gun with safe spinning and max ownership
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local mouse = player:GetMouse()
+local character = player.Character or player.CharacterAdded:Wait()
+local root = character:WaitForChild("HumanoidRootPart")
+
+-- SETTINGS
+local BALL_HEIGHT = 15
+local MASS_HEIGHT = 10
+local PULL_FORCE = 150000
+local RESPONSIVENESS = 200
+local SHOOT_POWER = 400
+local EXPLOSION_POWER = 150
+local BALL_RADIUS = 20
+local SELECT_AREA_SIZE = Vector3.new(50,50,50)
+local HALO_RADIUS = 25
+local HALO_SPEED = 3 -- radians per second
+local GUN_OFFSET = Vector3.new(0,5,10) -- forward gun position
+
+-- KEYBINDS
+local KEYBINDS = {
+	BALL = Enum.KeyCode.E,
+	MASS = Enum.KeyCode.P,
+	GUN = Enum.KeyCode.M,
+	HALO = Enum.KeyCode.H,
+	SHOOT = Enum.KeyCode.F,
+	EXPLODE = Enum.KeyCode.T,
+}
+
+-- STATE
+local selectedParts = {}
+local trackedParts = {}
+local haloParts = {}
+local currentMode = nil
+local haloAngle = 0
+local haloBindName = "HaloSpin"
+
+-- UTILITY
+local function attachPartToCF(part, targetCF)
+	if not part or not part.Parent then return end
+	local old = trackedParts[part]
+	if old then
+		for _,v in ipairs(old) do if v and v.Parent then v:Destroy() end end
+	end
+
+	local a0 = Instance.new("Attachment")
+	a0.Name = "Magnet_A0"
+	a0.Parent = part
+	local a1 = Instance.new("Attachment")
+	a1.Name = "Magnet_A1"
+	a1.Parent = root
+	a1.WorldPosition = targetCF.Position
+
+	local ap = Instance.new("AlignPosition")
+	ap.Attachment0 = a0
+	ap.Attachment1 = a1
+	ap.MaxForce = PULL_FORCE
+	ap.Responsiveness = RESPONSIVENESS
+	ap.RigidityEnabled = false
+	ap.Parent = part
+
+	local ao = Instance.new("AlignOrientation")
+	ao.Attachment0 = a0
+	ao.Attachment1 = a1
+	ao.MaxTorque = PULL_FORCE
+	ao.Responsiveness = RESPONSIVENESS
+	ao.Parent = part
+
+	trackedParts[part] = {a0,a1,ap,ao}
+end
+
+local function stopHalo()
+	if #haloParts>0 then
+		for _,part in ipairs(haloParts) do
+			if trackedParts[part] then
+				for _,v in ipairs(trackedParts[part]) do if v and v.Parent then v:Destroy() end end
+				trackedParts[part]=nil
+			end
+		end
+		haloParts = {}
+	end
+	if pcall(function() return RunService:HasBindToRenderStep(haloBindName) end) then
+		pcall(function() RunService:UnbindFromRenderStep(haloBindName) end)
+	end
+end
+
+-- SHAPES
+local function applyBall()
+	stopHalo()
+	local parts={}
+	for p in pairs(selectedParts) do table.insert(parts,p) end
+	if #parts==0 then return end
+	for i,part in ipairs(parts) do
+		local t=i/#parts
+		local theta=(i*2.399963)%(2*math.pi)
+		local phi=math.acos(1-2*t)
+		local x=math.sin(phi)*math.cos(theta)
+		local y=math.cos(phi)
+		local z=math.sin(phi)*math.sin(theta)
+		local offset=Vector3.new(x,y,z)*BALL_RADIUS + Vector3.new(0,BALL_HEIGHT,0)
+		local cf=root.CFrame*CFrame.new(offset)
+		attachPartToCF(part,cf)
+	end
+	currentMode="BALL"
+end
+
+local function applyMass()
+	stopHalo()
+	local parts={}
+	for p in pairs(selectedParts) do table.insert(parts,p) end
+	if #parts==0 then return end
+	local base=root.Position + Vector3.new(0,MASS_HEIGHT,0)
+	for i,part in ipairs(parts) do
+		local offset=Vector3.new(math.random()-0.5,math.random()-0.5,math.random()-0.5)*10
+		attachPartToCF(part,CFrame.new(base + offset))
+	end
+	currentMode="MASS"
+end
+
+local function applyGun()
+	stopHalo()
+	local parts={}
+	for p in pairs(selectedParts) do table.insert(parts,p) end
+	if #parts==0 then return end
+	local base=root.Position + root.CFrame.LookVector*GUN_OFFSET.Z + Vector3.new(0,GUN_OFFSET.Y,0)
+	local dir=root.CFrame.LookVector
+	for i,part in ipairs(parts) do
+		local offset=dir*i*2
+		attachPartToCF(part,CFrame.new(base + offset, base + offset + dir))
+	end
+	currentMode="GUN"
+end
+
+local function applyHalo()
+	stopHalo()
+	local parts={}
+	for p in pairs(selectedParts) do table.insert(parts,p) end
+	if #parts==0 then return end
+	haloParts = parts
+	RunService:BindToRenderStep(haloBindName,201,function(dt)
+		haloAngle = haloAngle + dt*HALO_SPEED
+		for i,part in ipairs(haloParts) do
+			local angle=(i/#haloParts)*math.pi*2 + haloAngle
+			local offset=Vector3.new(math.cos(angle)*HALO_RADIUS,BALL_HEIGHT,math.sin(angle)*HALO_RADIUS)
+			if part and part.Parent then
+				trackedParts[part] = trackedParts[part] or {}
+				-- update position of existing attachments
+				local a0=part:FindFirstChild("Magnet_A0")
+				local a1=root:FindFirstChild("Magnet_A1")
+				if a0 and a1 then
+					a1.WorldPosition = root.Position + offset
+				else
+					attachPartToCF(part,root.CFrame*CFrame.new(offset))
+				end
+			end
+		end
+	end)
+	currentMode="HALO"
+end
+
+-- CLICK SELECTION
+mouse.Button1Down:Connect(function()
+	local hitPos=mouse.Hit.Position
+	local region=Region3.new(hitPos-SELECT_AREA_SIZE/2, hitPos+SELECT_AREA_SIZE/2)
+	local partsInRegion=workspace:FindPartsInRegion3WithIgnoreList(region,{character},200)
+	for _,part in ipairs(partsInRegion) do
+		if part:IsA("BasePart") and not part.Anchored then
+			selectedParts[part]=part
+		end
+	end
+end)
+
+-- SHOOT
+local function shootParts()
+	local forward=root.CFrame.LookVector
+	for part,_ in pairs(trackedParts) do
+		for _,v in ipairs(trackedParts[part]) do if v and v.Parent then v:Destroy() end end
+		part.Velocity=forward*SHOOT_POWER
+	end
+	trackedParts={}
+	currentMode=nil
+	stopHalo()
+end
+
+-- EXPLODE
+local function explodeParts()
+	for part,_ in pairs(trackedParts) do
+		for _,v in ipairs(trackedParts[part]) do if v and v.Parent then v:Destroy() end end
+		local rand=(Vector3.new(math.random()-0.5,math.random()-0.5,math.random()-0.5)).Unit
+		part.Velocity=rand*EXPLOSION_POWER
+	end
+	trackedParts={}
+	currentMode=nil
+	stopHalo()
+end
+
+-- KEYBINDS
+UserInputService.InputBegan:Connect(function(input,gp)
+	if gp then return end
+	local key=input.KeyCode
+	if key==KEYBINDS.BALL then applyBall() end
+	if key==KEYBINDS.MASS then applyMass() end
+	if key==KEYBINDS.GUN then applyGun() end
+	if key==KEYBINDS.HALO then applyHalo() end
+	if key==KEYBINDS.SHOOT then shootParts() end
+	if key==KEYBINDS.EXPLODE then explodeParts() end
+end)
+
+print("Shapes ready! Click parts to select:")
+print("E=Ball, P=Mass, M=Gun, H=Halo, F=Shoot, T=Explode")
